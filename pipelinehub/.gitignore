@@ -1,0 +1,38 @@
+# Node
+node_modules/
+npm-debug.log*
+.env
+.env.local
+.env.*.local
+
+# React build
+ui-service/build/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+dist/
+.pytest_cache/
+
+# Docker
+.dockerignore
+
+# Terraform (Phase 3)
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.backup
+terraform/*.tfvars
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Jenkins
+jenkins/workspace/

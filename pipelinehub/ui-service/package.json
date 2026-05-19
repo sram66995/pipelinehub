@@ -1,0 +1,27 @@
+{
+  "name": "ui-service",
+  "version": "1.0.0",
+  "description": "PipelineHub UI Dashboard",
+  "private": true,
+  "dependencies": {
+    "react": "^18.3.0",
+    "react-dom": "^18.3.0",
+    "react-scripts": "5.0.1"
+  },
+  "scripts": {
+    "start":  "react-scripts start",
+    "build":  "react-scripts build",
+    "test":   "react-scripts test --watchAll=false",
+    "eject":  "react-scripts eject"
+  },
+  "eslintConfig": {
+    "extends": ["react-app"]
+  },
+  "browserslist": {
+    "production": [">0.2%", "not dead"],
+    "development": ["last 1 chrome version"]
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

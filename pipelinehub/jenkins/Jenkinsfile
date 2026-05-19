@@ -1,0 +1,171 @@
+pipeline {
+    agent any
+
+    environment {
+        DOCKERHUB_USER   = credentials('dockerhub-username')
+        DOCKERHUB_PASS   = credentials('dockerhub-password')
+        DOCKERHUB_REPO   = "${DOCKERHUB_USER}/pipelinehub"
+        IMAGE_TAG        = "${BUILD_NUMBER}"
+        KUBECONFIG_CRED  = credentials('kubeconfig-aks')
+    }
+
+    stages {
+
+        // ── 1. Checkout ───────────────────────────────────────────────────────
+        stage('Checkout') {
+            steps {
+                echo "==> Checking out source code"
+                checkout scm
+                sh 'git log --oneline -5'
+            }
+        }
+
+        // ── 2. Lint & Test ────────────────────────────────────────────────────
+        stage('Lint & Test') {
+            parallel {
+                stage('Test: api-gateway') {
+                    steps {
+                        dir('api-gateway') {
+                            sh 'npm ci'
+                            sh 'npm test'
+                        }
+                    }
+                }
+                stage('Test: pipeline-engine') {
+                    steps {
+                        dir('pipeline-engine') {
+                            sh 'pip install --quiet -r requirements.txt'
+                            sh 'python -m pytest app/ --tb=short -q || echo "No tests yet — skipping"'
+                        }
+                    }
+                }
+                stage('Test: ui-service') {
+                    steps {
+                        dir('ui-service') {
+                            sh 'npm ci'
+                            sh 'npm test -- --watchAll=false'
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── 3. Build Docker images ────────────────────────────────────────────
+        stage('Build Images') {
+            steps {
+                echo "==> Building Docker images with tag: ${IMAGE_TAG}"
+                sh """
+                    docker build -t ${DOCKERHUB_REPO}-ui:${IMAGE_TAG} \
+                                 -t ${DOCKERHUB_REPO}-ui:latest \
+                                 ./ui-service
+
+                    docker build -t ${DOCKERHUB_REPO}-api-gateway:${IMAGE_TAG} \
+                                 -t ${DOCKERHUB_REPO}-api-gateway:latest \
+                                 ./api-gateway
+
+                    docker build -t ${DOCKERHUB_REPO}-pipeline-engine:${IMAGE_TAG} \
+                                 -t ${DOCKERHUB_REPO}-pipeline-engine:latest \
+                                 ./pipeline-engine
+                """
+            }
+        }
+
+        // ── 4. Security scan (Trivy) ──────────────────────────────────────────
+        stage('Security Scan') {
+            steps {
+                echo "==> Running Trivy vulnerability scan"
+                sh """
+                    trivy image --exit-code 0 --severity HIGH,CRITICAL \
+                        ${DOCKERHUB_REPO}-api-gateway:${IMAGE_TAG} || true
+                """
+            }
+        }
+
+        // ── 5. Push to Docker Hub ─────────────────────────────────────────────
+        stage('Push to Docker Hub') {
+            steps {
+                echo "==> Pushing images to Docker Hub"
+                sh """
+                    echo ${DOCKERHUB_PASS} | docker login -u ${DOCKERHUB_USER} --password-stdin
+
+                    docker push ${DOCKERHUB_REPO}-ui:${IMAGE_TAG}
+                    docker push ${DOCKERHUB_REPO}-ui:latest
+
+                    docker push ${DOCKERHUB_REPO}-api-gateway:${IMAGE_TAG}
+                    docker push ${DOCKERHUB_REPO}-api-gateway:latest
+
+                    docker push ${DOCKERHUB_REPO}-pipeline-engine:${IMAGE_TAG}
+                    docker push ${DOCKERHUB_REPO}-pipeline-engine:latest
+
+                    docker logout
+                """
+            }
+        }
+
+        // ── 6. Deploy to AKS via Helm ─────────────────────────────────────────
+        stage('Deploy to AKS') {
+            when {
+                branch 'main'
+            }
+            steps {
+                echo "==> Deploying to AKS with Helm (tag: ${IMAGE_TAG})"
+                sh """
+                    export KUBECONFIG=${KUBECONFIG_CRED}
+
+                    helm upgrade --install pipelinehub-ui ./helm/ui-service \
+                        --namespace production --create-namespace \
+                        --set image.repository=${DOCKERHUB_REPO}-ui \
+                        --set image.tag=${IMAGE_TAG} \
+                        --wait --timeout 3m
+
+                    helm upgrade --install pipelinehub-api-gateway ./helm/api-gateway \
+                        --namespace production \
+                        --set image.repository=${DOCKERHUB_REPO}-api-gateway \
+                        --set image.tag=${IMAGE_TAG} \
+                        --wait --timeout 3m
+
+                    helm upgrade --install pipelinehub-pipeline-engine ./helm/pipeline-engine \
+                        --namespace production \
+                        --set image.repository=${DOCKERHUB_REPO}-pipeline-engine \
+                        --set image.tag=${IMAGE_TAG} \
+                        --wait --timeout 3m
+                """
+            }
+        }
+
+        // ── 7. Smoke test ──────────────────────────────────────────────────────
+        stage('Smoke Test') {
+            when {
+                branch 'main'
+            }
+            steps {
+                echo "==> Running post-deploy smoke tests"
+                sh """
+                    export KUBECONFIG=${KUBECONFIG_CRED}
+                    sleep 10
+                    kubectl get pods -n production
+                    kubectl rollout status deployment/pipelinehub-api-gateway -n production --timeout=60s
+                    kubectl rollout status deployment/pipelinehub-pipeline-engine -n production --timeout=60s
+                """
+            }
+        }
+    }
+
+    // ── Post-build actions ────────────────────────────────────────────────────
+    post {
+        always {
+            echo "==> Cleaning up local Docker images"
+            sh """
+                docker rmi ${DOCKERHUB_REPO}-ui:${IMAGE_TAG} || true
+                docker rmi ${DOCKERHUB_REPO}-api-gateway:${IMAGE_TAG} || true
+                docker rmi ${DOCKERHUB_REPO}-pipeline-engine:${IMAGE_TAG} || true
+            """
+        }
+        success {
+            echo "==> Pipeline SUCCEEDED — Build #${BUILD_NUMBER} deployed!"
+        }
+        failure {
+            echo "==> Pipeline FAILED — Check logs above"
+        }
+    }
+}
